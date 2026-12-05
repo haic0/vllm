@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import torch
 from pydantic import ValidationError
+from transformers import OPTConfig
 
 from tests.v1.spec_decode.utils import fake_speculative_config
 from vllm.compilation.counter import compilation_counter
@@ -576,17 +577,17 @@ def test_cudagraph_sizes_post_init(
 
 @pytest.fixture
 def capture_platform_config(monkeypatch):
-    def resolve(platform, settings=None, *, adaptive=False):
+    def resolve(platform, settings=None, *, adaptive=False, model="facebook/opt-125m"):
         monkeypatch.setattr("vllm.platforms.current_platform", platform)
         monkeypatch.setattr("vllm.config.vllm.current_platform", platform)
         return EngineArgs(
-            model="facebook/opt-125m",
+            model=model,
             max_model_len=256,
             max_num_seqs=16,
             max_num_batched_tokens=256,
             speculative_config={
                 "method": "draft_model",
-                "model": "facebook/opt-125m",
+                "model": model,
                 "num_speculative_tokens": 2,
                 "enable_adaptive_verification": adaptive,
             },
@@ -663,6 +664,60 @@ def test_platform_capture_policy_preserves_users_and_drafter(
     resolved = copy.deepcopy({name: getattr(cc, name) for name in _CAPTURE_SIZE_FIELDS})
     cc = replace(config).compilation_config
     assert resolved == {name: getattr(cc, name) for name in _CAPTURE_SIZE_FIELDS}
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param({}, id="default"),
+        pytest.param({"cudagraph_capture_sizes": [1, 6, 12]}, id="legacy-list"),
+        pytest.param({"max_cudagraph_capture_size": 24}, id="legacy-cap"),
+        pytest.param(
+            {"prefill_cudagraph_capture_token_sizes": [2, 10]}, id="prefill-list"
+        ),
+        pytest.param({"max_prefill_cudagraph_capture_tokens": 24}, id="prefill-cap"),
+        pytest.param(
+            {"decode_cudagraph_capture_request_sizes": [2, 6]}, id="decode-list"
+        ),
+        pytest.param({"max_decode_cudagraph_capture_requests": 8}, id="decode-cap"),
+        pytest.param(
+            {"max_decode_cudagraph_capture_tokens": 24}, id="decode-token-cap"
+        ),
+    ],
+)
+def test_additional_decode_capture_sizes_only_extend_defaults(
+    capture_platform_config, settings, tmp_path
+):
+    from vllm.config.compilation import CUDAGraphCaptureDefaults
+
+    class CapturePlatform(NativePlatform):
+        def __init__(self, additional=()):
+            self.additional = additional
+
+        def get_cudagraph_capture_defaults(self, vllm_config):
+            return CUDAGraphCaptureDefaults(
+                legacy_max_tokens=24, additional_decode_request_sizes=self.additional
+            )
+
+    OPTConfig(architectures=["OPTForCausalLM"]).save_pretrained(tmp_path)
+    model = str(tmp_path)
+    baseline = capture_platform_config(CapturePlatform(), settings, model=model)
+    config = capture_platform_config(CapturePlatform((16,)), settings, model=model)
+    base = baseline.compilation_config
+    expected = {field: getattr(base, field) for field in _CAPTURE_SIZE_FIELDS}
+    if not settings:
+        expected.update(
+            decode_cudagraph_capture_request_sizes=[
+                *base.decode_cudagraph_capture_request_sizes,
+                16,
+            ],
+            max_decode_cudagraph_capture_requests=16,
+            cudagraph_capture_sizes=[*base.cudagraph_capture_sizes, 48],
+            max_cudagraph_capture_size=48,
+        )
+
+    for cc in (config.compilation_config, replace(config).compilation_config):
+        assert {field: getattr(cc, field) for field in _CAPTURE_SIZE_FIELDS} == expected
 
 
 def test_platform_adaptive_capture_grid(capture_platform_config):

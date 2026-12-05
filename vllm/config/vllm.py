@@ -2832,7 +2832,10 @@ class VllmConfig:
             if legacy_sizes
             else current_platform.get_cudagraph_capture_defaults(self)
         )
-        if compilation_config.max_decode_cudagraph_capture_tokens is None:
+        explicit_decode_token_cap = (
+            compilation_config.max_decode_cudagraph_capture_tokens is not None
+        )
+        if not explicit_decode_token_cap:
             compilation_config.max_decode_cudagraph_capture_tokens = (
                 defaults.max_decode_tokens
             )
@@ -2904,6 +2907,15 @@ class VllmConfig:
                     if cdiv(s, q) * q <= shared_max
                 }
             )
+            if (
+                defaults.additional_decode_request_sizes
+                and not uses_split_sizes
+                and not explicit_decode_token_cap
+            ):
+                decode_sizes = validate_cudagraph_capture_grid(
+                    [*decode_sizes, *defaults.additional_decode_request_sizes],
+                    max_num_seqs,
+                )
         compilation_config.prefill_cudagraph_capture_token_sizes = prefill_sizes
         compilation_config.max_prefill_cudagraph_capture_tokens = max(
             prefill_sizes, default=0

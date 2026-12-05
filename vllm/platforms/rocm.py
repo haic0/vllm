@@ -23,6 +23,7 @@ from .interface import DeviceCapability, Platform, PlatformEnum, in_wsl
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
+    from vllm.config.compilation import CUDAGraphCaptureDefaults
     from vllm.config.kernel import IrOpPriorityConfig
     from vllm.utils.argparse_utils import FlexibleArgumentParser
     from vllm.v1.attention.backend import AttentionBackend
@@ -1273,6 +1274,44 @@ class RocmPlatform(Platform):
     def use_custom_allreduce(cls) -> bool:
         # We only enable custom allreduce for MI300 series
         return any(gfx in _GCN_ARCH for gfx in ["gfx94", "gfx95"])
+
+    def get_cudagraph_capture_defaults(
+        self, vllm_config: "VllmConfig"
+    ) -> "CUDAGraphCaptureDefaults":
+        from vllm.config.compilation import CUDAGraphCaptureDefaults, CUDAGraphMode
+
+        model = vllm_config.model_config
+        parallel = vllm_config.parallel_config
+        scheduler = vllm_config.scheduler_config
+        spec = vllm_config.speculative_config
+        compilation = vllm_config.compilation_config
+        if (
+            on_gfx950()
+            and model is not None
+            and model.hf_config.model_type == "ergo"
+            and model.quantization == "mxfp4"
+            and model.max_model_len == 16384
+            and parallel.tensor_parallel_size == 8
+            and parallel.pipeline_parallel_size == 1
+            and parallel.data_parallel_size == 1
+            and parallel.enable_expert_parallel
+            and not parallel.disable_custom_all_reduce
+            and scheduler.max_num_seqs == 64
+            and scheduler.max_num_batched_tokens == 8192
+            and spec is not None
+            and spec.method == "dspark"
+            and spec.num_speculative_tokens == 8
+            and not spec.enable_adaptive_verification
+            and not spec.uses_dynamic_speculative_decoding()
+            and compilation.cudagraph_mode == CUDAGraphMode.FULL_AND_PIECEWISE
+            and not compilation.use_breakable_cudagraph
+            and vllm_config.kernel_config.moe_backend == "aiter"
+            and envs.VLLM_ROCM_USE_AITER
+            and envs.VLLM_ROCM_USE_AITER_CUSTOM_AR
+            and envs.VLLM_ROCM_QUICK_REDUCE_QUANTIZATION == "NONE"
+        ):
+            return CUDAGraphCaptureDefaults(additional_decode_request_sizes=(64,))
+        return super().get_cudagraph_capture_defaults(vllm_config)
 
     @classmethod
     def opaque_attention_op(cls) -> bool:

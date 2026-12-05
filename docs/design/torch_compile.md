@@ -269,6 +269,12 @@ With model runner V2, `cudagraph_capture_sizes` and `max_cudagraph_capture_size`
 
 `max_decode_cudagraph_capture_tokens` (default 8192 on SM100, the default prefill ceiling; no budget elsewhere) also bounds each uniform decode graph at `n * q` tokens, so a large `num_speculative_tokens` does not spend KV cache memory on very wide decode graphs. Wider decode batches take the prefill graphs.
 
+On AMD Instinct gfx950, the Ergo MXFP4 configuration with TP8, EP enabled, DP1,
+stock AITER, fixed DSpark k=8, 16K context, and scheduler limits of 64 requests
+and 8192 batched tokens also captures a 64-request (576-token) full decode graph
+by default. This adds one decode size to `FULL_AND_PIECEWISE` and preserves the
+prefill grid. Explicit capture settings take precedence.
+
 One-token draft decodes (the EAGLE, EAGLE3 and MTP draft steps after the first) take the default request-count grid up to `max_num_seqs`, whatever the decode request sizes are (`[]` still turns them off): their graphs are small, and an eager draft step costs its host launch time.
 
 With adaptive verification, the target model's decode batches mix query lengths, so they take token-keyed graphs. Those graphs reach `max_decode_cudagraph_capture_requests * (1 + num_speculative_tokens)` tokens, within `max_decode_cudagraph_capture_tokens`; the decode request sizes then set only the draft decode graphs.

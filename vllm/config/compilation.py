@@ -130,12 +130,14 @@ class CUDAGraphCaptureDefaults:
 
     Leaving both split limits unset preserves the shared token grid. Platforms
     opting into independent grids supply both prefill and decode limits.
+    Additional decode request sizes extend only the implicit shared decode grid.
     """
 
     legacy_max_tokens: int = 512
     max_prefill_tokens: int | None = None
     max_decode_requests: int | None = None
     max_decode_tokens: int | None = None
+    additional_decode_request_sizes: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if (self.max_prefill_tokens is None) != (self.max_decode_requests is None):
