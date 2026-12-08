@@ -16,8 +16,10 @@ from vllm.model_executor.layers.linear import (
 )
 from vllm.model_executor.layers.quantization import QuantizationConfig
 from vllm.model_executor.layers.rotary_embedding import get_rope
+from vllm.platforms.rocm import on_gfx950
 
 from ..configs import ErgoConfig
+from .ops.qk_rope_cache import weighted_qk_attention
 
 
 class ErgoAttention(nn.Module):
@@ -85,9 +87,37 @@ class ErgoAttention(nn.Module):
             prefix=f"{prefix}.attn",
         )
 
+        self.fuse_qk_cache = (
+            is_local
+            and on_gfx950()
+            and config.head_dim == 128
+            and self.attn.get_attn_backend().get_name() == "ROCM_AITER_UNIFIED_ATTN"
+            and self.attn.kv_cache_dtype in {"auto", "bfloat16"}
+            and not self.attn.use_direct_call
+        )
+
     def forward(self, positions: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         qkv, _ = self.wqkv(x)
         rope = self.rotary_emb
+        if (
+            self.fuse_qk_cache
+            and rope is not None
+            and qkv.dtype == torch.bfloat16
+            and 0 < qkv.shape[0] <= 128
+        ):
+            attention_output = weighted_qk_attention(
+                qkv,
+                self.q_norm.weight,
+                self.k_norm.weight,
+                rope.cos_sin_cache,
+                positions,
+                self.wqkv.num_heads,
+                self.wqkv.num_kv_heads,
+                self.eps,
+                self.attn.layer_name,
+            )
+            output, _ = self.wo(attention_output)
+            return output
         ops.fused_qk_norm_rope(
             qkv,
             self.wqkv.num_heads,
